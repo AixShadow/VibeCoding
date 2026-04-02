@@ -167,11 +167,20 @@ class PieceTable {
 
         int get_style_boundary(int pos) const {
             int cur = 0;
-            for (const auto& p : pieces) {
-                if (cur + p.length > pos) {
-                    return cur + p.length;
+            for (size_t i = 0; i < pieces.size(); ++i) {
+                if (cur + pieces[i].length > pos) {
+                    int boundary = cur + pieces[i].length;
+                    uint8_t style = pieces[i].style;
+                    for (size_t j = i + 1; j < pieces.size(); ++j) {
+                        if (pieces[j].style == style) {
+                            boundary += pieces[j].length;
+                        } else {
+                            break;
+                        }
+                    }
+                    return boundary;
                 }
-                cur += p.length;
+                cur += pieces[i].length;
             }
             return length();
         }
