@@ -14,13 +14,40 @@ class TextRenderer {
 
         TextRenderer() {
             lines.push_back({0, 0});
+            
+            NONCLIENTMETRICS ncm;
+            ncm.cbSize = sizeof(NONCLIENTMETRICS);
+            SystemParametersInfo(SPI_GETNONCLIENTMETRICS, sizeof(NONCLIENTMETRICS), &ncm, 0);
+
+            LOGFONT lfNormal = ncm.lfMessageFont;
+            
+            LOGFONT lfBold = lfNormal;
+            lfBold.lfWeight = FW_BOLD;
+
+            LOGFONT lfItalic = lfNormal;
+            lfItalic.lfItalic = TRUE;
+
+            LOGFONT lfBoldItalic = lfBold;
+            lfBoldItalic.lfItalic = TRUE;
+
+            hFontNormal = CreateFontIndirect(&lfNormal);
+            hFontBold = CreateFontIndirect(&lfBold);
+            hFontItalic = CreateFontIndirect(&lfItalic);
+            hFontBoldItalic = CreateFontIndirect(&lfBoldItalic);
+        }
+
+        ~TextRenderer() {
+            DeleteObject(hFontNormal);
+            DeleteObject(hFontBold);
+            DeleteObject(hFontItalic);
+            DeleteObject(hFontBoldItalic);
         }
 
         void InvalidateCache(const PieceTable& table, int pos) {
             cachedText = table.get_text();
             if (lines.empty()) return;
             
-            // 找到包含被修改字符 pos 的那一行
+            // 找到包含被修改字�?pos 的那一�?
             auto it = std::upper_bound(lines.begin(), lines.end(), pos,
                 [](int p, const LineInfo& line) { return p < line.startPos; });
             
@@ -31,7 +58,7 @@ class TextRenderer {
             lines.erase(it + 1, lines.end());
         }
 
-        void EnsureLayout(HDC hdc, int maxWidth) {
+        void EnsureLayout(HDC hdc, const PieceTable& table, int maxWidth) {
             int lineHeight = get_line_height(hdc);
 
             if (maxWidth != validLineWidth) {
@@ -47,7 +74,7 @@ class TextRenderer {
             int currentStart = lines.back().startPos;
             if (currentStart >= (int)cachedText.length()) {
                 if (currentStart > 0 && currentStart == (int)cachedText.length() && cachedText.back() == '\n') {
-                    // 末尾显式换行的状态
+                    // 末尾显式换行的状�?
                 } else if (currentStart > (int)cachedText.length()) {
                     lines.clear();
                     lines.push_back({0, 0});
@@ -67,24 +94,33 @@ class TextRenderer {
                 int wordEnd = wordStart;
                 char c = cachedText[wordEnd];
                 
+                uint8_t currentStyle = table.get_style_at(wordStart);
+                int styleBoundary = table.get_style_boundary(wordStart);
+
                 if (c == ' ' || c == '\t' || c == '\n') {
                     wordEnd++;
                 } else if (c == '.' || c == ',' || c == '!' || c == '?' || c == ';' || c == ':') {
                     wordEnd++;
+                } else if (IsDBCSLeadByte(c)) {
+                    wordEnd += 2;
+                    if (wordEnd > (int)cachedText.length()) wordEnd = cachedText.length();
                 } else {
-                    while (wordEnd < (int)cachedText.length()) {
+                    while (wordEnd < (int)cachedText.length() && wordEnd < styleBoundary) {
                         char nextC = cachedText[wordEnd];
                         if (nextC == ' ' || nextC == '\t' || nextC == '\n' || 
                             nextC == '.' || nextC == ',' || nextC == '!' || 
                             nextC == '?' || nextC == ';' || nextC == ':') {
                             break;
                         }
+                        if (IsDBCSLeadByte(nextC)) break;
                         wordEnd++;
                     }
                 }
+                
+                if (wordEnd > styleBoundary) wordEnd = styleBoundary;
 
                 std::string word = cachedText.substr(wordStart, wordEnd - wordStart);
-                int w = measure_word(hdc, word);
+                int w = measure_word(hdc, word, currentStyle);
 
                 if (word == "\n") {
                     curX = 0;
@@ -102,14 +138,16 @@ class TextRenderer {
                             if (start + charLen > (int)word.size()) charLen = 1;
                             
                             int end = start + charLen;
-                            int lastFit = start;
-                            int remainingWidth = maxWidth - curX;
+                            int last_fit = start;
+                            int remaining_width = maxWidth - curX;
 
                             while (end <= (int)word.size()) {
                                 SIZE sz;
+                                HFONT hOld = SelectFontForStyle(hdc, currentStyle);
                                 GetTextExtentPoint32A(hdc, word.c_str() + start, end - start, &sz);
-                                if (sz.cx > remainingWidth) break;
-                                lastFit = end;
+                                SelectObject(hdc, hOld);
+                                if (sz.cx > remaining_width) break;
+                                last_fit = end;
                                 
                                 if (end < (int)word.size()) {
                                     int nextCharLen = IsDBCSLeadByte(word[end]) ? 2 : 1;
@@ -120,7 +158,7 @@ class TextRenderer {
                                 }
                             }
 
-                            if (lastFit == start) {
+                            if (last_fit == start) {
                                 if (curX > 0) {
                                     // Try on the next line
                                     curX = 0;
@@ -129,14 +167,16 @@ class TextRenderer {
                                     continue;
                                 } else {
                                     // Even on a new line it doesn't fit, force place it to avoid infinite loop
-                                    lastFit = start + charLen;
+                                    last_fit = start + charLen;
                                 }
                             }
 
                             SIZE sz;
-                            GetTextExtentPoint32A(hdc, word.c_str() + start, lastFit - start, &sz);
+                            HFONT hOld = SelectFontForStyle(hdc, currentStyle);
+                            GetTextExtentPoint32A(hdc, word.c_str() + start, last_fit - start, &sz);
+                            SelectObject(hdc, hOld);
                             curX += sz.cx;
-                            start = lastFit;
+                            start = last_fit;
 
                             if (start < (int)word.size()) {
                                 curX = 0;
@@ -158,7 +198,7 @@ class TextRenderer {
         }
 
         void Draw(HDC hdc, const PieceTable& table, int x, int y, int maxWidth, int selStart = -1, int selEnd = -1) {
-            EnsureLayout(hdc, maxWidth);
+            EnsureLayout(hdc, table, maxWidth);
             
             RECT clipBox;
             GetClipBox(hdc, &clipBox);
@@ -167,7 +207,7 @@ class TextRenderer {
             auto itStart = std::lower_bound(lines.begin(), lines.end(), clipBox.top - y, 
                 [](const LineInfo& line, int targetY) { return line.yPos < targetY; });
             
-            if (itStart != lines.begin()) --itStart; // 向前包容一行以防顶层截断
+            if (itStart != lines.begin()) --itStart; // 向前包容一行以防顶层截�?
 
             auto itEnd = std::lower_bound(lines.begin(), lines.end(), clipBox.bottom - y, 
                 [](const LineInfo& line, int targetY) { return line.yPos <= targetY; });
@@ -178,8 +218,9 @@ class TextRenderer {
             COLORREF selBk = GetSysColor(COLOR_HIGHLIGHT);
             COLORREF selTxt = GetSysColor(COLOR_HIGHLIGHTTEXT);
             int oldMode = GetBkMode(hdc);
+            SetBkMode(hdc, TRANSPARENT);
 
-            // 视口剪裁：仅对当前视口高度范围内的 Piece 段执行 DrawText (以行为单位合并输出更疾速)
+            // 视口剪裁：仅对当前视口高度范围内�?Piece 段执�?DrawText (以行为单位合并输出更疾�?
             for (auto it = itStart; it != itEnd && it != lines.end(); ++it) {
                 int startPos = it->startPos;
                 int endPos = (it + 1 != lines.end()) ? (it + 1)->startPos : (int)cachedText.length();
@@ -201,60 +242,84 @@ class TextRenderer {
                     e = std::min(startPos + drawLen, selEnd);
                 }
 
-                if (s != -1 && s < e) {
-                    // 1. 选区前 (正常显示)
-                    if (startPos < s) {
-                        int len = s - startPos;
-                        TextOutA(hdc, currentX, currentY, cachedText.c_str() + startPos, len);
-                        SIZE sz;
-                        GetTextExtentPoint32A(hdc, cachedText.c_str() + startPos, len, &sz);
-                        currentX += sz.cx;
-                    }
+                int pieceStart = startPos;
+                while (pieceStart < startPos + drawLen) {
+                    uint8_t style = table.get_style_at(pieceStart);
+                    int styleEnd = table.get_style_boundary(pieceStart);
+                    int pieceEnd = min(startPos + drawLen, styleEnd);
+                    int pieceLen = pieceEnd - pieceStart;
+                    
+                    HFONT hOld = SelectFontForStyle(hdc, style);
 
-                    // 2. 选区中 (高亮显示)
-                    {
-                        int len = e - s;
-                        SetBkColor(hdc, selBk);
-                        SetTextColor(hdc, selTxt);
-                        SetBkMode(hdc, OPAQUE);
-                        TextOutA(hdc, currentX, currentY, cachedText.c_str() + s, len);
-                        SetBkMode(hdc, oldMode); // 恢复透明模式
-                        SetBkColor(hdc, oldBk);
+                    int pStart = pieceStart;
+                    int pEnd = pieceEnd;
+                    
+                    int intersectS = max(pStart, s);
+                    int intersectE = min(pEnd, e);
+
+                    if (intersectS < intersectE && s != -1) {
+                        if (pStart < intersectS) {
+                            int len = intersectS - pStart;
+                            SetTextColor(hdc, oldTxt);
+                            SetBkColor(hdc, oldBk);
+                            SetBkMode(hdc, TRANSPARENT);
+                            TextOutA(hdc, currentX, currentY, cachedText.c_str() + pStart, len);
+                            SIZE sz;
+                            GetTextExtentPoint32A(hdc, cachedText.c_str() + pStart, len, &sz);
+                            currentX += sz.cx;
+                        }
+
+                        {
+                            int len = intersectE - intersectS;
+                            SetTextColor(hdc, selTxt);
+                            SetBkColor(hdc, selBk);
+                            SetBkMode(hdc, OPAQUE);
+                            TextOutA(hdc, currentX, currentY, cachedText.c_str() + intersectS, len);
+                            SIZE sz;
+                            GetTextExtentPoint32A(hdc, cachedText.c_str() + intersectS, len, &sz);
+                            currentX += sz.cx;
+                            SetBkMode(hdc, TRANSPARENT);
+                        }
+
+                        if (intersectE < pEnd) {
+                            int len = pEnd - intersectE;
+                            SetTextColor(hdc, oldTxt);
+                            SetBkColor(hdc, oldBk);
+                            SetBkMode(hdc, TRANSPARENT);
+                            TextOutA(hdc, currentX, currentY, cachedText.c_str() + intersectE, len);
+                            SIZE sz;
+                            GetTextExtentPoint32A(hdc, cachedText.c_str() + intersectE, len, &sz);
+                            currentX += sz.cx;
+                        }
+                    } else {
                         SetTextColor(hdc, oldTxt);
-                        
+                        SetBkColor(hdc, oldBk);
+                        SetBkMode(hdc, TRANSPARENT);
+                        TextOutA(hdc, currentX, currentY, cachedText.c_str() + pStart, pieceLen);
                         SIZE sz;
-                        GetTextExtentPoint32A(hdc, cachedText.c_str() + s, len, &sz);
+                        GetTextExtentPoint32A(hdc, cachedText.c_str() + pStart, pieceLen, &sz);
                         currentX += sz.cx;
                     }
 
-                    // 3. 选区后 (正常显示)
-                    if (e < startPos + drawLen) {
-                        int len = (startPos + drawLen) - e;
-                        TextOutA(hdc, currentX, currentY, cachedText.c_str() + e, len);
-                    }
-                } else {
-                    // 无选中内容，直接绘制整行
-                    if (drawLen > 0) {
-                        TextOutA(hdc, currentX, currentY, cachedText.c_str() + startPos, drawLen);
-                    }
-                    // 为了处理换行符高亮，需要计算 currentX
-                    if (hasNewline && selStart <= (startPos + drawLen) && selEnd > (startPos + drawLen)) {
-                         SIZE sz;
-                         GetTextExtentPoint32A(hdc, cachedText.c_str() + startPos, drawLen, &sz);
-                         currentX += sz.cx;
-                    }
+                    SelectObject(hdc, hOld);
+                    pieceStart = pieceEnd;
                 }
 
-                // 绘制换行符选中效果(光标宽度的色块)
+                // 绘制换行符选中效果(光标宽度的色�?
                 if (hasNewline && selStart <= (startPos + drawLen) && selEnd > (startPos + drawLen)) {
+                    HFONT hOld = SelectFontForStyle(hdc, PieceTable::STYLE_NORMAL);
                     SIZE sz;
                     GetTextExtentPoint32A(hdc, " ", 1, &sz);
+                    SelectObject(hdc, hOld);
                     RECT r = {currentX, currentY, currentX + sz.cx, currentY + get_line_height(hdc)};
                     HBRUSH hBrush = CreateSolidBrush(selBk);
                     FillRect(hdc, &r, hBrush);
                     DeleteObject(hBrush);
                 }
             }
+            SetBkMode(hdc, oldMode);
+            SetTextColor(hdc, oldTxt);
+            SetBkColor(hdc, oldBk);
         }
 
         int GetLineHeight(HDC hdc) {
@@ -262,14 +327,14 @@ class TextRenderer {
         }
 
         int GetTotalHeight(HDC hdc, const PieceTable& table, int maxWidth) {
-            EnsureLayout(hdc, maxWidth);
+            EnsureLayout(hdc, table, maxWidth);
             int lineHeight = get_line_height(hdc);
             return lines.back().yPos + lineHeight;
         }
         
 
         POINT GetCursorCoordinate(HDC hdc, const PieceTable& table, int x, int y, int maxWidth, int cursorPos) {
-            EnsureLayout(hdc, maxWidth);
+            EnsureLayout(hdc, table, maxWidth);
 
             auto it = std::upper_bound(lines.begin(), lines.end(), cursorPos, 
                 [](int p, const LineInfo& line) { return p < line.startPos; });
@@ -279,16 +344,29 @@ class TextRenderer {
             int startPos = it->startPos;
             int drawLen = cursorPos - startPos;
             
-            SIZE sz = {0, 0};
-            if (drawLen > 0 && drawLen <= (int)cachedText.length() - startPos) {
-                GetTextExtentPoint32A(hdc, cachedText.c_str() + startPos, drawLen, &sz);
+            int cx = 0;
+            int pieceStart = startPos;
+            while (pieceStart < cursorPos) {
+                uint8_t style = table.get_style_at(pieceStart);
+                int styleEnd = table.get_style_boundary(pieceStart);
+                int pieceEnd = min(cursorPos, styleEnd);
+                int pieceLen = pieceEnd - pieceStart;
+                
+                HFONT hOld = SelectFontForStyle(hdc, style);
+                SIZE sz = {0, 0};
+                if (pieceLen > 0) {
+                    GetTextExtentPoint32A(hdc, cachedText.c_str() + pieceStart, pieceLen, &sz);
+                }
+                SelectObject(hdc, hOld);
+                cx += sz.cx;
+                pieceStart = pieceEnd;
             }
 
-            return {x + sz.cx, y + it->yPos};
+            return {x + cx, y + it->yPos};
         }
 
         int GetPosFromCoordinate(HDC hdc, const PieceTable& table, int x, int y, int maxWidth, int targetX, int targetY) {
-            EnsureLayout(hdc, maxWidth);
+            EnsureLayout(hdc, table, maxWidth);
 
             int relY = targetY - y;
             if (relY < 0) return 0;
@@ -308,12 +386,17 @@ class TextRenderer {
 
             if (targetX <= x) return startPos;
 
+            int currentX = x;
             for (int i = 0; i < searchLen; ) {
                 int charLen = IsDBCSLeadByte(cachedText[startPos + i]) ? 2 : 1;
                 if (charLen == 2 && i + 1 >= searchLen) charLen = 1;
 
+                uint8_t style = table.get_style_at(startPos + i);
+                HFONT hOld = SelectFontForStyle(hdc, style);
                 SIZE sz;
                 GetTextExtentPoint32A(hdc, cachedText.c_str() + startPos, i + charLen, &sz);
+                SelectObject(hdc, hOld);
+                
                 if (x + sz.cx > targetX) {
                     return startPos + i;
                 }
@@ -328,19 +411,43 @@ class TextRenderer {
         int validLineWidth = -1;
         std::unordered_map<std::string, int> cache;
         std::string cachedText;
+
+        HFONT hFontNormal;
+        HFONT hFontBold;
+        HFONT hFontItalic;
+        HFONT hFontBoldItalic;
+        
+        HFONT SelectFontForStyle(HDC hdc, uint8_t style) {
+            if ((style & PieceTable::STYLE_BOLD) && (style & PieceTable::STYLE_ITALIC)) {
+                return (HFONT)SelectObject(hdc, hFontBoldItalic);
+            } else if (style & PieceTable::STYLE_BOLD) {
+                return (HFONT)SelectObject(hdc, hFontBold);
+            } else if (style & PieceTable::STYLE_ITALIC) {
+                return (HFONT)SelectObject(hdc, hFontItalic);
+            } else {
+                return (HFONT)SelectObject(hdc, hFontNormal);
+            }
+        }
     
-        int measure_word(HDC hdc, const std::string& word) {
-            auto it = cache.find(word);
+        int measure_word(HDC hdc, const std::string& word, uint8_t style) {
+            std::string key = word + "_" + std::to_string(style);
+            auto it = cache.find(key);
             if (it != cache.end()) return it->second;
+            
+            HFONT hOld = SelectFontForStyle(hdc, style);
             SIZE sz;
             GetTextExtentPoint32A(hdc, word.c_str(), (int)word.size(), &sz);
-            cache[word] = sz.cx;
+            SelectObject(hdc, hOld);
+            
+            cache[key] = sz.cx;
             return sz.cx;
         }
     
         int get_line_height(HDC hdc) {
+            HFONT hOld = (HFONT)SelectObject(hdc, hFontNormal);
             TEXTMETRIC tm;
             GetTextMetrics(hdc, &tm);
+            SelectObject(hdc, hOld);
             return tm.tmHeight + tm.tmExternalLeading;
         }
-    };
+};

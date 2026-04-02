@@ -219,7 +219,9 @@ enum class ActionType {
     Paste,
     Cut,
     DeleteSelection,
-    Enter
+    Enter,
+    ToggleBold,
+    ToggleItalic
 };
 
 class UndoManager {
@@ -335,10 +337,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_KEYDOWN: {
         // 快捷键处?
         if (GetKeyState(VK_CONTROL) & 0x8000) {
-            if (wParam == 'S') { // Ctrl+S：保?
+            if (wParam == 'S') { // Ctrl+S：保存
                 DoFileSave(hwnd, table, false);
                 return 0;
-            } else if (wParam == 'A') { // Ctrl+A：全?
+            } else if (wParam == 'A') { // Ctrl+A：全选
                 cursorPos = table.length();
                 selectionAnchor = 0;
                 UpdateCaretPosition(hwnd, table, renderer, cursorPos, scrollY);
@@ -352,7 +354,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     InvalidateRect(hwnd, nullptr, TRUE);
                 }
                 return 0;
-            } else if (wParam == 'Y') { // Ctrl+Y：重?
+            } else if (wParam == 'Y') { // Ctrl+Y：重做
                 if (undoManager.Redo(table, cursorPos, selectionAnchor)) {
                     renderer.InvalidateCache(table, 0);
                     UpdateScrollInfo(hwnd, table, renderer, scrollY);
@@ -360,8 +362,28 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     UpdateCaretPosition(hwnd, table, renderer, cursorPos, scrollY);
                     InvalidateRect(hwnd, nullptr, TRUE);
                 }
-                return 0;            } else if (wParam == 'C' || wParam == 'X' || wParam == 'V') {
-                 //?WM_CHAR 处理 Ctrl+C/X/V
+                return 0;            } else if (wParam == 'B') { // Ctrl+B：粗体
+                if (selectionAnchor != cursorPos) {
+                    undoManager.SaveSnapshot(table, cursorPos, selectionAnchor, ActionType::ToggleBold);
+                    int start = std::min(selectionAnchor, cursorPos);
+                    int len = std::abs(selectionAnchor - cursorPos);
+                    table.toggle_style(start, len, PieceTable::STYLE_BOLD);
+                    renderer.InvalidateCache(table, start);
+                    InvalidateRect(hwnd, nullptr, TRUE);
+                }
+                return 0;
+            } else if (wParam == 'I') { // Ctrl+I：斜体
+                if (selectionAnchor != cursorPos) {
+                    undoManager.SaveSnapshot(table, cursorPos, selectionAnchor, ActionType::ToggleItalic);
+                    int start = std::min(selectionAnchor, cursorPos);
+                    int len = std::abs(selectionAnchor - cursorPos);
+                    table.toggle_style(start, len, PieceTable::STYLE_ITALIC);
+                    renderer.InvalidateCache(table, start);
+                    InvalidateRect(hwnd, nullptr, TRUE);
+                }
+                return 0;
+            } else if (wParam == 'C' || wParam == 'X' || wParam == 'V') {
+                 // 让 WM_CHAR 处理 Ctrl+C/X/V
                  break;
             }
         }
