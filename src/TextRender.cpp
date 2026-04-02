@@ -95,10 +95,13 @@ class TextRenderer {
                 }
 
                 if (curX + w > maxWidth) {
-                    if (w > maxWidth) {
+                    if (w > maxWidth || curX == 0) {
                         int start = 0;
                         while (start < (int)word.size()) {
-                            int end = start + 1;
+                            int charLen = IsDBCSLeadByte(word[start]) ? 2 : 1;
+                            if (start + charLen > (int)word.size()) charLen = 1;
+                            
+                            int end = start + charLen;
                             int lastFit = start;
                             int remainingWidth = maxWidth - curX;
 
@@ -107,10 +110,28 @@ class TextRenderer {
                                 GetTextExtentPoint32A(hdc, word.c_str() + start, end - start, &sz);
                                 if (sz.cx > remainingWidth) break;
                                 lastFit = end;
-                                ++end;
+                                
+                                if (end < (int)word.size()) {
+                                    int nextCharLen = IsDBCSLeadByte(word[end]) ? 2 : 1;
+                                    if (end + nextCharLen > (int)word.size()) nextCharLen = 1;
+                                    end += nextCharLen;
+                                } else {
+                                    break;
+                                }
                             }
 
-                            if (lastFit == start) lastFit = start + 1;
+                            if (lastFit == start) {
+                                if (curX > 0) {
+                                    // Try on the next line
+                                    curX = 0;
+                                    currentY += lineHeight;
+                                    lines.push_back({wordStart + start, currentY});
+                                    continue;
+                                } else {
+                                    // Even on a new line it doesn't fit, force place it to avoid infinite loop
+                                    lastFit = start + charLen;
+                                }
+                            }
 
                             SIZE sz;
                             GetTextExtentPoint32A(hdc, word.c_str() + start, lastFit - start, &sz);
