@@ -6,6 +6,59 @@
 #include <commdlg.h>
 #include "TextRender.cpp"
 
+// ---------------- Helper Functions ----------------
+int GetPrevCharPos(const PieceTable& table, int pos) {
+    if (pos <= 0) return 0;
+    int searchPos = pos;
+    std::string prefix;
+    while (searchPos > 0) {
+        int chunkStart = std::max(0, searchPos - 256);
+        int chunkLen = searchPos - chunkStart;
+        std::string chunk = table.get_text_range(chunkStart, chunkLen);
+        prefix = chunk + prefix;
+        
+        bool found = false;
+        for (int i = (int)chunk.length() - 1; i >= 0; i--) {
+            if ((unsigned char)chunk[i] < 0x40) {
+                found = true;
+                break;
+            }
+        }
+        if (found) break;
+        searchPos = chunkStart;
+    }
+    
+    int safeIdx = 0;
+    for (int i = (int)prefix.length() - 1; i >= 0; i--) {
+        if ((unsigned char)prefix[i] < 0x40) {
+            safeIdx = i;
+            break;
+        }
+    }
+    
+    int curr_pos = safeIdx;
+    int prev_pos = safeIdx;
+    while (curr_pos < (int)prefix.length()) {
+        prev_pos = curr_pos;
+        if (IsDBCSLeadByte(prefix[curr_pos])) {
+            curr_pos += 2;
+        } else {
+            curr_pos += 1;
+        }
+    }
+    
+    if (curr_pos == (int)prefix.length()) {
+        return pos - (curr_pos - prev_pos);
+    }
+    return pos - 1;
+}
+
+int GetNextCharPos(const PieceTable& table, int pos) {
+    if (pos >= table.length()) return table.length();
+    int charLen = IsDBCSLeadByte(table.char_at(pos)) ? 2 : 1;
+    return std::min(table.length(), pos + charLen);
+}
+
 // 菜单?ID 定义
 #define ID_FILE_NEW     1001
 #define ID_FILE_OPEN    1002
@@ -47,7 +100,7 @@ void DoFileOpen(HWND hwnd, PieceTable& table, TextRenderer& renderer, int& curso
     }
 }
 
-void DoFileSave(HWND hwnd, const PieceTable& table, bool saveAs) {
+void DoFileSave(HWND hwnd, PieceTable& table, bool saveAs) {
     char fileName[MAX_PATH] = "";
     if (!saveAs && !currentFilePath.empty()) {
         strcpy_s(fileName, currentFilePath.c_str());
@@ -180,13 +233,13 @@ public:
 
     void SaveSnapshot(const PieceTable& table, int cursorPos, int selectionAnchor, ActionType action) {
         if (action == ActionType::InsertChar && lastAction == ActionType::InsertChar && !undoStack.empty()) {
-            if (std::abs(cursorPos - lastCursorPos) <= 1) {
+            if (std::abs(cursorPos - lastCursorPos) <= 4) {
                 lastCursorPos = cursorPos;
                 return;
             }
         }
         if (action == ActionType::Backspace && lastAction == ActionType::Backspace && !undoStack.empty()) {
-            if (std::abs(cursorPos - lastCursorPos) <= 1) {
+            if (std::abs(cursorPos - lastCursorPos) <= 4) {
                 lastCursorPos = cursorPos;
                 return;
             }
@@ -317,12 +370,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         bool moved = false;
         if (wParam == VK_LEFT) {
             if (cursorPos > 0) {
-                cursorPos--;
+                cursorPos = GetPrevCharPos(table, cursorPos);
                 moved = true;
             }
         } else if (wParam == VK_RIGHT) {
             if (cursorPos < maxPos) {
-                cursorPos++;
+                cursorPos = GetNextCharPos(table, cursorPos);
                 moved = true;
             }
         } else if (wParam == VK_UP || wParam == VK_DOWN) {
@@ -371,12 +424,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
                 if (OpenClipboard(hwnd)) {
                     EmptyClipboard();
-                    HGLOBAL hGlob = GlobalAlloc(GMEM_MOVEABLE, selectedText.size() + 1);
+                    int wideLen = MultiByteToWideChar(CP_ACP, 0, selectedText.c_str(), -1, NULL, 0);
+                    HGLOBAL hGlob = GlobalAlloc(GMEM_MOVEABLE, wideLen * sizeof(wchar_t));
                     if (hGlob) {
-                        char* pBuf = (char*)GlobalLock(hGlob);
-                        memcpy(pBuf, selectedText.c_str(), selectedText.size() + 1);
+                        wchar_t* pBuf = (wchar_t*)GlobalLock(hGlob);
+                        MultiByteToWideChar(CP_ACP, 0, selectedText.c_str(), -1, pBuf, wideLen);
                         GlobalUnlock(hGlob);
-                        SetClipboardData(CF_TEXT, hGlob);
+                        SetClipboardData(CF_UNICODETEXT, hGlob);
                     }
                     CloseClipboard();
                 }
@@ -400,12 +454,20 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         if (wParam == 0x16) { // Ctrl+V (22)
             if (OpenClipboard(hwnd)) {
-                HANDLE hData = GetClipboardData(CF_TEXT);
+                HANDLE hData = GetClipboardData(CF_UNICODETEXT);
                 if (hData) {
-                    char* pText = (char*)GlobalLock(hData);
+                    wchar_t* pText = (wchar_t*)GlobalLock(hData);
                     if (pText) {
-                        std::string clipText(pText);
+                        int ansiLen = WideCharToMultiByte(CP_ACP, 0, pText, -1, NULL, 0, NULL, NULL);
+                        std::string clipText(ansiLen, '\0');
+                        WideCharToMultiByte(CP_ACP, 0, pText, -1, &clipText[0], ansiLen, NULL, NULL);
+                        if (!clipText.empty() && clipText.back() == '\0') {
+                            clipText.pop_back();
+                        }
                         GlobalUnlock(hData);
+
+                        // 剔除记事本复制带来的 \r，仅保留 \n
+                        clipText.erase(std::remove(clipText.begin(), clipText.end(), '\r'), clipText.end());
 
                         if (!clipText.empty() || selectionAnchor != cursorPos) {
                             undoManager.SaveSnapshot(table, cursorPos, selectionAnchor, ActionType::Paste);
@@ -449,9 +511,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     cursorPos = start;
                     selectionAnchor = cursorPos;
                 } else if (cursorPos > 0) {
-                    table.erase(cursorPos - 1, 1);
-                    renderer.InvalidateCache(table, cursorPos - 1);
-                    cursorPos--;
+                    int new_pos = GetPrevCharPos(table, cursorPos);
+                    int delete_len = cursorPos - new_pos;
+
+                    table.erase(cursorPos - delete_len, delete_len);
+                    renderer.InvalidateCache(table, cursorPos - delete_len);
+                    cursorPos -= delete_len;
                     selectionAnchor = cursorPos;
                 }
                 UpdateScrollInfo(hwnd, table, renderer, scrollY);
@@ -508,7 +573,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         // 点击时更新光标位置并重置选区起点
         cursorPos = renderer.GetPosFromCoordinate(hdc, table, 10, 10 - scrollY, maxWidth, x, y);
-        // 如果按住 Shift，则保留 anchor 扩展选区，否则重�?
+        // 如果按住 Shift，则保留 anchor 扩展选区，否则重?
         if (GetKeyState(VK_SHIFT) >= 0) {
             selectionAnchor = cursorPos;
         }
@@ -521,7 +586,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_MOUSEMOVE: {
-        if (wParam & MK_LBUTTON) { // 鼠标左键拖拽�?
+        if (wParam & MK_LBUTTON) { // 鼠标左键拖拽?
             int x = (short)LOWORD(lParam); // 转为 short 以处理负坐标
             int y = (short)HIWORD(lParam);
             HDC hdc = GetDC(hwnd);
@@ -627,7 +692,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         RECT rect;
         GetClientRect(hwnd, &rect);
 
-        // 双缓冲：创建兼容 DC 和位�?
+        // 双缓冲：创建兼容 DC 和位?
         HDC memDC = CreateCompatibleDC(hdc);
         HBITMAP memBitmap = CreateCompatibleBitmap(hdc, rect.right, rect.bottom);
         HBITMAP oldBitmap = (HBITMAP)SelectObject(memDC, memBitmap);

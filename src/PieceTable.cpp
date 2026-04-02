@@ -72,14 +72,14 @@ class PieceTable {
                     int erase_len = min(len, p.length - local_pos);
                     if (erase_len == p.length) {
                         pieces.erase(pieces.begin() + i);
-                        cur += p.length;
                     } else if (local_pos == 0) {
                         p.offset += erase_len;
                         p.length -= erase_len;
-                        cur += erase_len;
+                        cur += p.length;
                         ++i;
                     } else if (local_pos + erase_len == p.length) {
                         p.length = local_pos;
+                        cur += p.length;
                         ++i;
                     } else {
                         Piece left{ p.buffer, p.offset, local_pos };
@@ -88,10 +88,10 @@ class PieceTable {
                         pieces.erase(pieces.begin() + i);
                         pieces.insert(pieces.begin() + i, left);
                         pieces.insert(pieces.begin() + i + 1, right);
-                        ++i;
+                        cur += left.length + right.length;
+                        i += 2;
                     }
                     len -= erase_len;
-                    pos += erase_len;
                 } else {
                     cur += p.length;
                     ++i;

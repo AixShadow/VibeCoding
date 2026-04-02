@@ -287,12 +287,16 @@ class TextRenderer {
 
             if (targetX <= x) return startPos;
 
-            for (int i = 0; i < searchLen; ++i) {
+            for (int i = 0; i < searchLen; ) {
+                int charLen = IsDBCSLeadByte(cachedText[startPos + i]) ? 2 : 1;
+                if (charLen == 2 && i + 1 >= searchLen) charLen = 1;
+
                 SIZE sz;
-                GetTextExtentPoint32A(hdc, cachedText.c_str() + startPos, i + 1, &sz);
+                GetTextExtentPoint32A(hdc, cachedText.c_str() + startPos, i + charLen, &sz);
                 if (x + sz.cx > targetX) {
                     return startPos + i;
                 }
+                i += charLen;
             }
 
             return startPos + searchLen;
