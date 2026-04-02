@@ -154,4 +154,8 @@ class PieceTable {
         std::string original_buffer;
         std::string add_buffer;
         std::vector<Piece> pieces;
+        
+    public:
+        const std::vector<Piece>& get_pieces() const { return pieces; }
+        void set_pieces(const std::vector<Piece>& new_pieces) { pieces = new_pieces; }
     };

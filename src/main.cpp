@@ -6,7 +6,7 @@
 #include <commdlg.h>
 #include "TextRender.cpp"
 
-// 菜单项 ID 定义
+// 菜单?ID 定义
 #define ID_FILE_NEW     1001
 #define ID_FILE_OPEN    1002
 #define ID_FILE_SAVE    1003
@@ -82,7 +82,7 @@ void UpdateScrollInfo(HWND hwnd, const PieceTable& table, TextRenderer& renderer
     int maxWidth = rect.right - 20;
     if (maxWidth < 1) maxWidth = 1;
 
-    int totalHeight = renderer.GetTotalHeight(hdc, table, maxWidth) + 20; // 附加些许底边距防止紧贴
+    int totalHeight = renderer.GetTotalHeight(hdc, table, maxWidth) + 20; // 附加些许底边距防止紧?
     ReleaseDC(hwnd, hdc);
 
     SCROLLINFO si = {};
@@ -158,13 +158,96 @@ void UpdateCaretPosition(HWND hwnd, const PieceTable& table, TextRenderer& rende
     ReleaseDC(hwnd, hdc);
 }
 
+// ---------------- UndoManager ----------------
+enum class ActionType {
+    None,
+    InsertChar,
+    Backspace,
+    Paste,
+    Cut,
+    DeleteSelection,
+    Enter
+};
+
+class UndoManager {
+public:
+    struct Snapshot {
+        std::vector<PieceTable::Piece> pieces;
+        int cursorPos;
+        int selectionAnchor;
+        ActionType action;
+    };
+
+    void SaveSnapshot(const PieceTable& table, int cursorPos, int selectionAnchor, ActionType action) {
+        if (action == ActionType::InsertChar && lastAction == ActionType::InsertChar && !undoStack.empty()) {
+            if (std::abs(cursorPos - lastCursorPos) <= 1) {
+                lastCursorPos = cursorPos;
+                return;
+            }
+        }
+        if (action == ActionType::Backspace && lastAction == ActionType::Backspace && !undoStack.empty()) {
+            if (std::abs(cursorPos - lastCursorPos) <= 1) {
+                lastCursorPos = cursorPos;
+                return;
+            }
+        }
+
+        undoStack.push_back({table.get_pieces(), cursorPos, selectionAnchor, action});
+        if (undoStack.size() > 100) {
+            undoStack.erase(undoStack.begin());
+        }
+        redoStack.clear();
+        lastAction = action;
+        lastCursorPos = cursorPos;
+    }
+    
+    bool Undo(PieceTable& table, int& cursorPos, int& selectionAnchor) {
+        if (undoStack.empty()) return false;
+        
+        redoStack.push_back({table.get_pieces(), cursorPos, selectionAnchor, ActionType::None});
+        
+        auto snapshot = undoStack.back();
+        undoStack.pop_back();
+        
+        table.set_pieces(snapshot.pieces);
+        cursorPos = snapshot.cursorPos;
+        selectionAnchor = snapshot.selectionAnchor;
+        
+        lastAction = ActionType::None;
+        return true;
+    }
+    
+    bool Redo(PieceTable& table, int& cursorPos, int& selectionAnchor) {
+        if (redoStack.empty()) return false;
+        
+        undoStack.push_back({table.get_pieces(), cursorPos, selectionAnchor, ActionType::None});
+        
+        auto snapshot = redoStack.back();
+        redoStack.pop_back();
+        
+        table.set_pieces(snapshot.pieces);
+        cursorPos = snapshot.cursorPos;
+        selectionAnchor = snapshot.selectionAnchor;
+        
+        lastAction = ActionType::None;
+        return true;
+    }
+
+private:
+    std::vector<Snapshot> undoStack;
+    std::vector<Snapshot> redoStack;
+    ActionType lastAction = ActionType::None;
+    int lastCursorPos = 0;
+};
+
 // ---------------- Unit Tests ----------------
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     static PieceTable table;
     static TextRenderer renderer;
     static int cursorPos = 0;
-    static int selectionAnchor = 0; // 选区起始点，与 cursorPos 构成选区范围
+    static int selectionAnchor = 0; // 选区起始点，?cursorPos 构成选区范围
     static int scrollY = 0;
+    static UndoManager undoManager;
     
     switch (msg) {
     case WM_CREATE:
@@ -197,19 +280,35 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_KEYDOWN: {
-        // 快捷键处理
+        // 快捷键处?
         if (GetKeyState(VK_CONTROL) & 0x8000) {
-            if (wParam == 'S') { // Ctrl+S：保存
+            if (wParam == 'S') { // Ctrl+S：保?
                 DoFileSave(hwnd, table, false);
                 return 0;
-            } else if (wParam == 'A') { // Ctrl+A：全选
+            } else if (wParam == 'A') { // Ctrl+A：全?
                 cursorPos = table.length();
                 selectionAnchor = 0;
                 UpdateCaretPosition(hwnd, table, renderer, cursorPos, scrollY);
                 InvalidateRect(hwnd, nullptr, TRUE);
+                return 0;            } else if (wParam == 'Z') { // Ctrl+Z：撤销
+                if (undoManager.Undo(table, cursorPos, selectionAnchor)) {
+                    renderer.InvalidateCache(table, 0);
+                    UpdateScrollInfo(hwnd, table, renderer, scrollY);
+                    EnsureCursorVisible(hwnd, table, renderer, cursorPos, scrollY);
+                    UpdateCaretPosition(hwnd, table, renderer, cursorPos, scrollY);
+                    InvalidateRect(hwnd, nullptr, TRUE);
+                }
                 return 0;
-            } else if (wParam == 'C' || wParam == 'X' || wParam == 'V') {
-                 // 让 WM_CHAR 处理 Ctrl+C/X/V
+            } else if (wParam == 'Y') { // Ctrl+Y：重?
+                if (undoManager.Redo(table, cursorPos, selectionAnchor)) {
+                    renderer.InvalidateCache(table, 0);
+                    UpdateScrollInfo(hwnd, table, renderer, scrollY);
+                    EnsureCursorVisible(hwnd, table, renderer, cursorPos, scrollY);
+                    UpdateCaretPosition(hwnd, table, renderer, cursorPos, scrollY);
+                    InvalidateRect(hwnd, nullptr, TRUE);
+                }
+                return 0;            } else if (wParam == 'C' || wParam == 'X' || wParam == 'V') {
+                 //?WM_CHAR 处理 Ctrl+C/X/V
                  break;
             }
         }
@@ -261,8 +360,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_CHAR: {
-        // 1. 优先处理快捷键指令 (Ctrl+C, Ctrl+V, Ctrl+X)
-        if (wParam == 0x03 || wParam == 0x18) { // Ctrl+C (3) 或 Ctrl+X (24)
+        if (wParam == 26 || wParam == 25) return 0; // Ignore Ctrl+Z and Ctrl+Y
+
+        // 1. 优先处理快捷键指?(Ctrl+C, Ctrl+V, Ctrl+X)
+        if (wParam == 0x03 || wParam == 0x18) { // Ctrl+C (3) ?Ctrl+X (24)
             if (selectionAnchor != cursorPos) {
                 int start = std::min(selectionAnchor, cursorPos);
                 int len = std::abs(selectionAnchor - cursorPos);
@@ -281,14 +382,17 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 }
 
                 if (wParam == 0x18) { // 如果是剪切，执行删除
-                    table.erase(start, len);
-                    renderer.InvalidateCache(table, start);
-                    cursorPos = start;
-                    selectionAnchor = cursorPos;
-                    UpdateScrollInfo(hwnd, table, renderer, scrollY);
-                    EnsureCursorVisible(hwnd, table, renderer, cursorPos, scrollY);
-                    UpdateCaretPosition(hwnd, table, renderer, cursorPos, scrollY);
-                    InvalidateRect(hwnd, nullptr, TRUE);
+                    if (len > 0) {
+                        undoManager.SaveSnapshot(table, cursorPos, selectionAnchor, ActionType::Cut);
+                        table.erase(start, len);
+                        renderer.InvalidateCache(table, start);
+                        cursorPos = start;
+                        selectionAnchor = cursorPos;
+                        UpdateScrollInfo(hwnd, table, renderer, scrollY);
+                        EnsureCursorVisible(hwnd, table, renderer, cursorPos, scrollY);
+                        UpdateCaretPosition(hwnd, table, renderer, cursorPos, scrollY);
+                        InvalidateRect(hwnd, nullptr, TRUE);
+                    }
                 }
             }
             return 0;
@@ -303,25 +407,29 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                         std::string clipText(pText);
                         GlobalUnlock(hData);
 
-                        // 如果有选区，先删除选区
-                        if (selectionAnchor != cursorPos) {
-                            int start = std::min(selectionAnchor, cursorPos);
-                            int len = std::abs(selectionAnchor - cursorPos);
-                            table.erase(start, len);
-                            renderer.InvalidateCache(table, start);
-                            cursorPos = start;
+                        if (!clipText.empty() || selectionAnchor != cursorPos) {
+                            undoManager.SaveSnapshot(table, cursorPos, selectionAnchor, ActionType::Paste);
+                            
+                            // 如果有选区，先删除选区
+                            if (selectionAnchor != cursorPos) {
+                                int start = std::min(selectionAnchor, cursorPos);
+                                int len = std::abs(selectionAnchor - cursorPos);
+                                table.erase(start, len);
+                                renderer.InvalidateCache(table, start);
+                                cursorPos = start;
+                            }
+
+                            // 插入剪贴板内?
+                            table.insert(cursorPos, clipText);
+                            renderer.InvalidateCache(table, cursorPos);
+                            cursorPos += clipText.length();
+                            selectionAnchor = cursorPos;
+
+                            UpdateScrollInfo(hwnd, table, renderer, scrollY);
+                            EnsureCursorVisible(hwnd, table, renderer, cursorPos, scrollY);
+                            UpdateCaretPosition(hwnd, table, renderer, cursorPos, scrollY);
+                            InvalidateRect(hwnd, nullptr, TRUE);
                         }
-
-                        // 插入剪贴板内容
-                        table.insert(cursorPos, clipText);
-                        renderer.InvalidateCache(table, cursorPos);
-                        cursorPos += clipText.length();
-                        selectionAnchor = cursorPos;
-
-                        UpdateScrollInfo(hwnd, table, renderer, scrollY);
-                        EnsureCursorVisible(hwnd, table, renderer, cursorPos, scrollY);
-                        UpdateCaretPosition(hwnd, table, renderer, cursorPos, scrollY);
-                        InvalidateRect(hwnd, nullptr, TRUE);
                     }
                 }
                 CloseClipboard();
@@ -331,28 +439,36 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         // 2. 处理退格键 (VK_BACK)
         if (wParam == VK_BACK) {
-            if (selectionAnchor != cursorPos) {
-                int start = std::min(selectionAnchor, cursorPos);
-                int len = std::abs(selectionAnchor - cursorPos);
-                table.erase(start, len);
-                renderer.InvalidateCache(table, start);
-                cursorPos = start;
-                selectionAnchor = cursorPos;
-            } else if (cursorPos > 0) {
-                table.erase(cursorPos - 1, 1);
-                renderer.InvalidateCache(table, cursorPos - 1);
-                cursorPos--;
-                selectionAnchor = cursorPos;
+            if (selectionAnchor != cursorPos || cursorPos > 0) {
+                undoManager.SaveSnapshot(table, cursorPos, selectionAnchor, ActionType::Backspace);
+                if (selectionAnchor != cursorPos) {
+                    int start = std::min(selectionAnchor, cursorPos);
+                    int len = std::abs(selectionAnchor - cursorPos);
+                    table.erase(start, len);
+                    renderer.InvalidateCache(table, start);
+                    cursorPos = start;
+                    selectionAnchor = cursorPos;
+                } else if (cursorPos > 0) {
+                    table.erase(cursorPos - 1, 1);
+                    renderer.InvalidateCache(table, cursorPos - 1);
+                    cursorPos--;
+                    selectionAnchor = cursorPos;
+                }
+                UpdateScrollInfo(hwnd, table, renderer, scrollY);
+                EnsureCursorVisible(hwnd, table, renderer, cursorPos, scrollY);
+                UpdateCaretPosition(hwnd, table, renderer, cursorPos, scrollY);
+                InvalidateRect(hwnd, nullptr, TRUE);
             }
-            UpdateScrollInfo(hwnd, table, renderer, scrollY);
-            EnsureCursorVisible(hwnd, table, renderer, cursorPos, scrollY);
-            UpdateCaretPosition(hwnd, table, renderer, cursorPos, scrollY);
-            InvalidateRect(hwnd, nullptr, TRUE);
             return 0;
         }
 
         // 3. 处理常规字符输入
         if (wParam >= 32 || wParam == VK_RETURN) { // 32是空格，包含回车
+            ActionType action = ActionType::InsertChar;
+            if (wParam == VK_RETURN) action = ActionType::Enter;
+            if (selectionAnchor != cursorPos) action = ActionType::DeleteSelection;
+            undoManager.SaveSnapshot(table, cursorPos, selectionAnchor, action);
+
             // 如果有选区，输入新字符前先删除旧选区
             if (selectionAnchor != cursorPos) {
                 int start = std::min(selectionAnchor, cursorPos);
@@ -392,7 +508,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
         // 点击时更新光标位置并重置选区起点
         cursorPos = renderer.GetPosFromCoordinate(hdc, table, 10, 10 - scrollY, maxWidth, x, y);
-        // 如果按住 Shift，则保留 anchor 扩展选区，否则重置
+        // 如果按住 Shift，则保留 anchor 扩展选区，否则重�?
         if (GetKeyState(VK_SHIFT) >= 0) {
             selectionAnchor = cursorPos;
         }
@@ -405,7 +521,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_MOUSEMOVE: {
-        if (wParam & MK_LBUTTON) { // 鼠标左键拖拽中
+        if (wParam & MK_LBUTTON) { // 鼠标左键拖拽�?
             int x = (short)LOWORD(lParam); // 转为 short 以处理负坐标
             int y = (short)HIWORD(lParam);
             HDC hdc = GetDC(hwnd);
@@ -450,7 +566,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 break;
         }
         
-        // 计算公式：MaxScrollPos = TotalLines - VisibleLines (以像素近似)
+        // 计算公式：MaxScrollPos = TotalLines - VisibleLines (以像素近�?
         int maxScrollPos = si.nMax - si.nPage + 1;
         if (maxScrollPos < 0) maxScrollPos = 0;
         if (yPos > maxScrollPos) yPos = maxScrollPos;
@@ -511,7 +627,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         RECT rect;
         GetClientRect(hwnd, &rect);
 
-        // 双缓冲：创建兼容 DC 和位图
+        // 双缓冲：创建兼容 DC 和位�?
         HDC memDC = CreateCompatibleDC(hdc);
         HBITMAP memBitmap = CreateCompatibleBitmap(hdc, rect.right, rect.bottom);
         HBITMAP oldBitmap = (HBITMAP)SelectObject(memDC, memBitmap);
